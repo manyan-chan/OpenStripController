@@ -58,14 +58,14 @@ namespace OpenStripController
             int gi = ClampByte((int)Math.Round(g * 255.0 * (cfg.GreenGain / 100.0)));
             int bi = ClampByte((int)Math.Round(b * 255.0 * (cfg.BlueGain / 100.0)));
 
-            // 5. Dark cutoff / Minimum brightness floor
+            // 5. Dark cutoff / Minimum brightness floor (continuous to avoid color-to-gray flicker)
             int maxCh = Math.Max(ri, Math.Max(gi, bi));
             if (cfg.DarkCutoff > 0 && maxCh < cfg.DarkCutoff)
             {
                 double scale = (double)maxCh / cfg.DarkCutoff;
-                ri = ClampByte((int)(ri * scale));
-                gi = ClampByte((int)(gi * scale));
-                bi = ClampByte((int)(bi * scale));
+                ri = ClampByte((int)Math.Round(ri * scale));
+                gi = ClampByte((int)Math.Round(gi * scale));
+                bi = ClampByte((int)Math.Round(bi * scale));
             }
             else if (cfg.MinBrightness > 0 && maxCh < cfg.MinBrightness)
             {
@@ -73,11 +73,15 @@ namespace OpenStripController
                 if (cfg.DarkCutoff > 0 && cfg.MinBrightness > cfg.DarkCutoff)
                 {
                     double t = Clamp01((double)(maxCh - cfg.DarkCutoff) / (cfg.MinBrightness - cfg.DarkCutoff));
-                    floor = (int)(cfg.MinBrightness * t);
+                    floor = (int)Math.Round(cfg.MinBrightness * t);
                 }
-                if (ri < floor) ri = floor;
-                if (gi < floor) gi = floor;
-                if (bi < floor) bi = floor;
+                int lift = floor - maxCh;
+                if (lift > 0)
+                {
+                    ri = ClampByte(ri + lift);
+                    gi = ClampByte(gi + lift);
+                    bi = ClampByte(bi + lift);
+                }
             }
 
             byte br = (byte)ri;

@@ -41,6 +41,7 @@ namespace OpenStripController
         private Panel[] _pages;
 
         // Page 0: Dashboard
+        private PillButton _btnDashTestAmbient;
         private PillButton _btnModeAmbient;
         private PillButton _btnModeSolid;
         private PillButton _btnModeEffect;
@@ -68,6 +69,9 @@ namespace OpenStripController
         private ToggleSwitch _swBlackBars;
         private ModernSlider _slBlackThresh;
         private Label _lblBlackThreshVal;
+        private PillButton _btnTestSynthetic;
+        private PillButton _btnTestFullscreen;
+        private ScreenTestOverlayForm _testOverlay;
 
         // Page 2: Color & Tuning
         private ModernSlider _slBrightness;
@@ -207,6 +211,7 @@ namespace OpenStripController
             _config.Save();
 
             int keepPage = _activePage;
+            CloseTestOverlay();
             SuspendLayout();
             Controls.Clear();
             _swatches.Clear();
@@ -307,6 +312,10 @@ namespace OpenStripController
             {
                 if (_loadingUi) return;
                 _config.PowerOn = _swPower.Checked;
+                if (!_config.PowerOn)
+                {
+                    StopAllTestModes();
+                }
                 UpdatePowerUi();
                 PushConfig();
             };
@@ -460,11 +469,41 @@ namespace OpenStripController
             RoundedCard modeCard = new RoundedCard();
             modeCard.Dock = DockStyle.Top;
             modeCard.Height = S(104);
-            modeCard.Padding = new Padding(S(14), S(12), S(14), S(12));
+            modeCard.Padding = new Padding(S(14), S(10), S(14), S(12));
+
+            Panel modeHeader = new Panel();
+            modeHeader.Dock = DockStyle.Top;
+            modeHeader.Height = S(26);
+            modeHeader.BackColor = Color.Transparent;
 
             Label lblMode = MakeSectionTitle(Strings.T("運作模式", "Operating Mode"));
-            lblMode.Dock = DockStyle.Top;
-            lblMode.Height = S(24);
+            lblMode.Dock = DockStyle.Left;
+            lblMode.AutoSize = true;
+            modeHeader.Controls.Add(lblMode);
+
+            _btnDashTestAmbient = new PillButton();
+            _btnDashTestAmbient.Text = Strings.T("追光測試模式", "Test Screen Sync");
+            _btnDashTestAmbient.Font = UiFont(8.2f, FontStyle.Bold);
+            _btnDashTestAmbient.CornerRadius = S(7);
+            _btnDashTestAmbient.ShowSwatchDot = true;
+            _btnDashTestAmbient.SwatchDotColor = Theme.Amber;
+            _btnDashTestAmbient.SelectedFillColor = Color.FromArgb(62, 46, 20);
+            _btnDashTestAmbient.SelectedBorderColor = Theme.Amber;
+            _btnDashTestAmbient.Dock = DockStyle.Right;
+            _btnDashTestAmbient.Width = S(138);
+            _btnDashTestAmbient.Click += delegate
+            {
+                if (_engine.IsSyntheticTestActive || (_testOverlay != null && !_testOverlay.IsDisposed))
+                {
+                    StopAllTestModes();
+                }
+                else
+                {
+                    SelectPage(1);
+                    SetSyntheticTestMode(true);
+                }
+            };
+            modeHeader.Controls.Add(_btnDashTestAmbient);
 
             TableLayoutPanel modeGrid = new TableLayoutPanel();
             modeGrid.Dock = DockStyle.Fill;
@@ -502,7 +541,7 @@ namespace OpenStripController
             modeGrid.Controls.Add(_btnModeEffect, 2, 0);
 
             modeCard.Controls.Add(modeGrid);
-            modeCard.Controls.Add(lblMode);
+            modeCard.Controls.Add(modeHeader);
 
             RoundedCard brightCard = new RoundedCard();
             brightCard.Dock = DockStyle.Top;
@@ -622,8 +661,8 @@ namespace OpenStripController
         {
             RoundedCard layoutCard = new RoundedCard();
             layoutCard.Dock = DockStyle.Top;
-            layoutCard.Height = S(206);
-            layoutCard.Padding = new Padding(S(16), S(12), S(16), S(12));
+            layoutCard.Height = S(196);
+            layoutCard.Padding = new Padding(S(16), S(10), S(16), S(10));
 
             Label lblLayout = MakeSectionTitle(Strings.T("螢幕與燈條配置", "Monitor & Strip Geometry"));
             lblLayout.Dock = DockStyle.Top;
@@ -734,8 +773,8 @@ namespace OpenStripController
 
             RoundedCard capCard = new RoundedCard();
             capCard.Dock = DockStyle.Top;
-            capCard.Height = S(204);
-            capCard.Padding = new Padding(S(16), S(12), S(16), S(12));
+            capCard.Height = S(196);
+            capCard.Padding = new Padding(S(16), S(10), S(16), S(10));
 
             Label lblCap = MakeSectionTitle(Strings.T("擷取平滑度與黑邊偵測", "Capture Smoothness & Black-Bar Detection"));
             lblCap.Dock = DockStyle.Top;
@@ -768,8 +807,72 @@ namespace OpenStripController
             capCard.Controls.Add(capGrid);
             capCard.Controls.Add(lblCap);
 
+            // Follow Screen Test Mode card (4-Edge Color Calibration)
+            RoundedCard testCard = new RoundedCard();
+            testCard.Dock = DockStyle.Top;
+            testCard.Height = S(80);
+            testCard.Padding = new Padding(S(16), S(10), S(16), S(10));
+
+            Panel testHeader = new Panel();
+            testHeader.Dock = DockStyle.Top;
+            testHeader.Height = S(22);
+            testHeader.BackColor = Color.Transparent;
+
+            Label lblTest = MakeSectionTitle(Strings.T("螢幕追光測試模式（四邊色塊校準）", "Follow Screen Test Mode (4-Edge Calibration)"));
+            lblTest.Dock = DockStyle.Left;
+            lblTest.AutoSize = true;
+            testHeader.Controls.Add(lblTest);
+
+            Label lblLegend = new Label();
+            lblLegend.Text = Strings.T("左 紅  •  上 綠  •  右 藍  •  下 黃", "L Red  •  T Green  •  R Blue  •  B Yellow");
+            lblLegend.Font = UiFont(8f, FontStyle.Bold);
+            lblLegend.ForeColor = Theme.TextSecondary;
+            lblLegend.Dock = DockStyle.Right;
+            lblLegend.AutoSize = true;
+            lblLegend.TextAlign = ContentAlignment.MiddleRight;
+            lblLegend.UseMnemonic = false;
+            testHeader.Controls.Add(lblLegend);
+
+            TableLayoutPanel testBtnRow = new TableLayoutPanel();
+            testBtnRow.Dock = DockStyle.Fill;
+            testBtnRow.ColumnCount = 2;
+            testBtnRow.RowCount = 1;
+            testBtnRow.BackColor = Color.Transparent;
+            testBtnRow.Padding = new Padding(0, S(6), 0, 0);
+            testBtnRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            testBtnRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            testBtnRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
+            _btnTestSynthetic = new PillButton();
+            _btnTestSynthetic.Font = UiFont(8.8f, FontStyle.Bold);
+            _btnTestSynthetic.CornerRadius = S(8);
+            _btnTestSynthetic.ShowSwatchDot = true;
+            _btnTestSynthetic.SwatchDotColor = Theme.Amber;
+            _btnTestSynthetic.SelectedFillColor = Color.FromArgb(62, 46, 20);
+            _btnTestSynthetic.SelectedBorderColor = Theme.Amber;
+            _btnTestSynthetic.Dock = DockStyle.Fill;
+            _btnTestSynthetic.Margin = new Padding(0, 0, S(6), 0);
+            _btnTestSynthetic.Click += delegate { SetSyntheticTestMode(!_engine.IsSyntheticTestActive); };
+
+            _btnTestFullscreen = new PillButton();
+            _btnTestFullscreen.Font = UiFont(8.8f, FontStyle.Bold);
+            _btnTestFullscreen.CornerRadius = S(8);
+            _btnTestFullscreen.ShowSwatchDot = true;
+            _btnTestFullscreen.SwatchDotColor = Theme.Accent;
+            _btnTestFullscreen.Dock = DockStyle.Fill;
+            _btnTestFullscreen.Margin = new Padding(S(6), 0, 0, 0);
+            _btnTestFullscreen.Click += delegate { ToggleFullscreenTestOverlay(); };
+
+            testBtnRow.Controls.Add(_btnTestSynthetic, 0, 0);
+            testBtnRow.Controls.Add(_btnTestFullscreen, 1, 0);
+
+            testCard.Controls.Add(testBtnRow);
+            testCard.Controls.Add(testHeader);
+
+            page.Controls.Add(testCard);
+            page.Controls.Add(MakeSpacer(S(10)));
             page.Controls.Add(capCard);
-            page.Controls.Add(MakeSpacer(S(12)));
+            page.Controls.Add(MakeSpacer(S(10)));
             page.Controls.Add(layoutCard);
         }
 
@@ -1110,8 +1213,162 @@ namespace OpenStripController
         private void SetMode(ControllerMode mode)
         {
             _config.Mode = mode;
+            if (mode != ControllerMode.ScreenTracking)
+            {
+                StopAllTestModes();
+            }
             UpdateModeUi();
             PushConfig();
+        }
+
+        private void SetSyntheticTestMode(bool active)
+        {
+            if (active)
+            {
+                CloseTestOverlay();
+                EnsureAmbientTrackingReady();
+                _engine.SetSyntheticTestMode(true);
+            }
+            else
+            {
+                _engine.SetSyntheticTestMode(false);
+            }
+            UpdateTestModeUi();
+        }
+
+        private void ToggleFullscreenTestOverlay()
+        {
+            if (_testOverlay != null && !_testOverlay.IsDisposed)
+            {
+                CloseTestOverlay();
+                return;
+            }
+
+            _engine.SetSyntheticTestMode(false);
+            EnsureAmbientTrackingReady();
+
+            Rectangle bounds = ScreenAmbientEngine.GetMonitorBounds(_config.MonitorIndex);
+            _testOverlay = new ScreenTestOverlayForm(
+                bounds,
+                _config,
+                OnOverlayDirectionChanged,
+                OnOverlayRotationDelta,
+                OnOverlayRotationReset,
+                OnOverlaySidesChanged);
+            _testOverlay.FormClosed += delegate
+            {
+                _testOverlay = null;
+                UpdateTestModeUi();
+            };
+            _testOverlay.Show(this);
+            UpdateTestModeUi();
+        }
+
+        private void EnsureAmbientTrackingReady()
+        {
+            bool changed = false;
+            if (!_config.PowerOn)
+            {
+                _config.PowerOn = true;
+                _loadingUi = true;
+                _swPower.Checked = true;
+                _loadingUi = false;
+                UpdatePowerUi();
+                changed = true;
+            }
+            if (_config.Mode != ControllerMode.ScreenTracking)
+            {
+                _config.Mode = ControllerMode.ScreenTracking;
+                UpdateModeUi();
+                changed = true;
+            }
+            if (changed)
+            {
+                PushConfig();
+            }
+        }
+
+        private void CloseTestOverlay()
+        {
+            if (_testOverlay != null)
+            {
+                ScreenTestOverlayForm form = _testOverlay;
+                _testOverlay = null;
+                if (!form.IsDisposed)
+                {
+                    form.Close();
+                }
+            }
+            UpdateTestModeUi();
+        }
+
+        private void StopAllTestModes()
+        {
+            _engine.SetSyntheticTestMode(false);
+            CloseTestOverlay();
+            UpdateTestModeUi();
+        }
+
+        private void OnOverlayDirectionChanged(LedDirection dir)
+        {
+            _config.Direction = dir;
+            UpdateLayoutButtonsUi();
+            PushConfig();
+        }
+
+        private void OnOverlayRotationDelta(int delta)
+        {
+            int next = Math.Max(-180, Math.Min(180, _config.LedRotation + delta));
+            _config.LedRotation = next;
+            _loadingUi = true;
+            _numRotation.Value = next;
+            _loadingUi = false;
+            PushConfig();
+        }
+
+        private void OnOverlayRotationReset()
+        {
+            _config.LedRotation = 0;
+            _loadingUi = true;
+            _numRotation.Value = 0;
+            _loadingUi = false;
+            PushConfig();
+        }
+
+        private void OnOverlaySidesChanged(LedSidesLayout sides)
+        {
+            _config.Sides = sides;
+            UpdateLayoutButtonsUi();
+            PushConfig();
+        }
+
+        private void UpdateTestModeUi()
+        {
+            bool synthActive = _engine.IsSyntheticTestActive;
+            bool overlayActive = (_testOverlay != null && !_testOverlay.IsDisposed);
+            bool anyActive = synthActive || overlayActive;
+
+            if (_btnTestSynthetic != null)
+            {
+                _btnTestSynthetic.Selected = synthActive;
+                _btnTestSynthetic.Text = synthActive
+                    ? Strings.T("模擬測試進行中（點擊停止）", "Synthetic Test Active (Stop)")
+                    : Strings.T("模擬測試（四邊色塊）", "Synthetic Test (4-Edge)");
+            }
+            if (_btnTestFullscreen != null)
+            {
+                _btnTestFullscreen.Selected = overlayActive;
+                _btnTestFullscreen.Text = overlayActive
+                    ? Strings.T("關閉全螢幕測試", "Close Fullscreen Overlay")
+                    : Strings.T("全螢幕畫面測試（實際擷取）", "Fullscreen Overlay (Live Capture)");
+            }
+            if (_btnDashTestAmbient != null)
+            {
+                _btnDashTestAmbient.Selected = anyActive;
+                _btnDashTestAmbient.Text = anyActive
+                    ? Strings.T("結束追光測試", "Stop Screen Test")
+                    : Strings.T("追光測試模式", "Test Screen Sync");
+            }
         }
 
         private void LoadConfigToUi()
@@ -1163,6 +1420,7 @@ namespace OpenStripController
             _swOffOnExit.Checked = _config.OffOnExit;
 
             UpdateAllValueLabels();
+            UpdateTestModeUi();
             _loadingUi = false;
         }
 
@@ -1214,6 +1472,10 @@ namespace OpenStripController
         {
             _engine.UpdateConfig(_config);
             _configDirty = true;
+            if (_testOverlay != null && !_testOverlay.IsDisposed)
+            {
+                _testOverlay.SyncConfig(_config, ScreenAmbientEngine.GetMonitorBounds(_config.MonitorIndex));
+            }
         }
 
         private void UpdatePowerUi()
@@ -1473,11 +1735,13 @@ namespace OpenStripController
             if (!_allowExit && e.CloseReason == CloseReason.UserClosing && _config.MinimizeToTray)
             {
                 e.Cancel = true;
+                StopAllTestModes();
                 Hide();
                 ShowInTaskbar = false;
                 return;
             }
 
+            StopAllTestModes();
             _uiTimer.Stop();
             _saveTimer.Stop();
             _config.Save();

@@ -201,7 +201,7 @@ namespace OpenStripController
                         g.FillEllipse(b, ledPts[i].X - dotR, ledPts[i].Y - dotR, dotR * 2f, dotR * 2f);
                     }
 
-                    if (i == 0 && ShowStartMarker)
+                    if (i == 0 && (ShowStartMarker || snap.IsTestMode))
                     {
                         using (Pen p = new Pen(Color.White, 1.5f))
                         {
@@ -213,6 +213,7 @@ namespace OpenStripController
 
             // Subtle telemetry pill inside monitor
             string statusLine;
+            bool isTestPill = (snap != null && snap.IsTestMode);
             if (snap == null)
             {
                 statusLine = Strings.T("正在初始化預覽...", "Initializing preview...");
@@ -220,6 +221,12 @@ namespace OpenStripController
             else if (snap.IsPausedBySession)
             {
                 statusLine = Strings.T("已暫停（螢幕鎖定）", "Paused (Screen Locked)");
+            }
+            else if (snap.IsTestMode)
+            {
+                statusLine = snap.ActualFps > 0.1
+                    ? string.Format(Strings.T("● 測試模式（四邊校準）  •  {0:F0} FPS", "● TEST MODE (4-Edge)  •  {0:F0} FPS"), snap.ActualFps)
+                    : Strings.T("● 測試模式（四邊校準）", "● TEST MODE (4-Edge)");
             }
             else if (snap.ActualFps > 0.1)
             {
@@ -246,14 +253,16 @@ namespace OpenStripController
                     my + monH - pillH - (int)(8 * scale),
                     pillW,
                     pillH);
+                Color pillBorderColor = isTestPill ? Color.FromArgb(220, 245, 178, 72) : Color.FromArgb(80, 120, 140, 180);
+                Color pillTextColor = isTestPill ? Theme.Amber : Theme.TextPrimary;
                 using (GraphicsPath pp = Theme.CreateRoundedRect(pillRect, pillH * 0.5f))
-                using (SolidBrush pb = new SolidBrush(Color.FromArgb(185, 16, 19, 27)))
-                using (Pen ppen = new Pen(Color.FromArgb(80, 120, 140, 180), 1f))
+                using (SolidBrush pb = new SolidBrush(Color.FromArgb(205, 16, 19, 27)))
+                using (Pen ppen = new Pen(pillBorderColor, isTestPill ? 1.4f : 1f))
                 {
                     g.FillPath(pb, pp);
                     g.DrawPath(ppen, pp);
                 }
-                TextRenderer.DrawText(g, statusLine, f, pillRect, Theme.TextPrimary,
+                TextRenderer.DrawText(g, statusLine, f, pillRect, pillTextColor,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
             }
         }

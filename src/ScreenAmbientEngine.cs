@@ -25,6 +25,7 @@ namespace OpenStripController
         public string DeviceLabel;
         public string LastError;
         public bool IsPausedBySession;
+        public bool IsTestMode;
         public byte[] ThumbBgra;
         public int ThumbWidth;
         public int ThumbHeight;
@@ -116,6 +117,7 @@ namespace OpenStripController
         private volatile bool _pausedBySession;
         private volatile bool _forceReconnect;
         private volatile bool _stateDirty;
+        private volatile bool _syntheticTestActive;
         private Thread _workerThread;
 
         // Reusable GDI capture resources
@@ -123,6 +125,8 @@ namespace OpenStripController
         private IntPtr _dibBitmap = IntPtr.Zero;
         private IntPtr _oldBitmap = IntPtr.Zero;
         private IntPtr _dibBits = IntPtr.Zero;
+        private int _dibWidth;
+        private int _dibHeight;
         private int _capWidth;
         private int _capHeight;
         private byte[] _pixelBuf;
@@ -181,6 +185,20 @@ namespace OpenStripController
             _stateDirty = true;
         }
 
+        public bool IsSyntheticTestActive
+        {
+            get { return _syntheticTestActive; }
+        }
+
+        public void SetSyntheticTestMode(bool active)
+        {
+            if (_syntheticTestActive != active)
+            {
+                _syntheticTestActive = active;
+                _stateDirty = true;
+            }
+        }
+
         public PreviewSnapshot GetPreviewSnapshot()
         {
             lock (_previewLock)
@@ -201,6 +219,7 @@ namespace OpenStripController
                 copy.DeviceLabel = _latestPreview.DeviceLabel;
                 copy.LastError = _latestPreview.LastError;
                 copy.IsPausedBySession = _latestPreview.IsPausedBySession;
+                copy.IsTestMode = _latestPreview.IsTestMode;
                 copy.ThumbWidth = _latestPreview.ThumbWidth;
                 copy.ThumbHeight = _latestPreview.ThumbHeight;
                 if (_latestPreview.ThumbBgra != null)
@@ -302,7 +321,10 @@ namespace OpenStripController
                     frameWatch.Restart();
 
                     Rectangle bounds = GetMonitorBounds(cfg.MonitorIndex);
-                    bool captured = CaptureMonitor(bounds);
+                    bool testMode = _syntheticTestActive;
+                    bool captured = testMode
+                        ? GenerateFourEdgeTestFrame(bounds)
+                        : CaptureMonitor(bounds);
                     double capMs = frameWatch.Elapsed.TotalMilliseconds;
 
                     if (captured)
@@ -438,6 +460,106 @@ namespace OpenStripController
             return 0;
         }
 
+        private bool GenerateFourEdgeTestFrame(Rectangle bounds)
+        {
+            int bw = bounds.Width > 0 ? bounds.Width : 1920;
+            int bh = bounds.Height > 0 ? bounds.Height : 1080;
+
+            int targetW, targetH;
+            if (bw >= bh)
+            {
+                targetW = 240;
+                targetH = Math.Max(60, (int)Math.Round(240.0 * bh / bw));
+            }
+            else
+            {
+                targetH = 240;
+                targetW = Math.Max(60, (int)Math.Round(240.0 * bw / bh));
+            }
+
+            int byteLen = targetW * targetH * 4;
+            if (_pixelBuf == null || _pixelBuf.Length != byteLen)
+            {
+                _pixelBuf = new byte[byteLen];
+            }
+            _capWidth = targetW;
+            _capHeight = targetH;
+
+            FillFourEdgeTestPatternBgra(_pixelBuf, targetW, targetH);
+            return true;
+        }
+
+        /// <summary>
+        /// Fills a 32-bit BGRA buffer with the 4-Edge Color Zones test pattern:
+        /// Left = Red, Top = Green, Right = Blue, Bottom = Yellow, with a dark framed center card.
+        /// </summary>
+        public static void FillFourEdgeTestPatternBgra(byte[] bgra, int width, int height)
+        {
+            int stride = width * 4;
+            for (int y = 0; y < height; y++)
+            {
+                double ny = (y + 0.5) / height;
+                double dTop = ny;
+                double dBottom = 1.0 - ny;
+                int rowOff = y * stride;
+
+                for (int x = 0; x < width; x++)
+                {
+                    double nx = (x + 0.5) / width;
+                    double dLeft = nx;
+                    double dRight = 1.0 - nx;
+
+                    byte r, g, b;
+
+                    // Dark framed center area so edge zones are visually unmistakable in preview
+                    // while staying well inside typical capture depths.
+                    bool inCenter = (nx >= 0.34 && nx <= 0.66 && ny >= 0.34 && ny <= 0.66);
+                    if (inCenter)
+                    {
+                        bool onCenterBorder = (nx < 0.355 || nx > 0.645 || ny < 0.36 || ny > 0.64);
+                        if (onCenterBorder)
+                        {
+                            r = 180; g = 192; b = 214;
+                        }
+                        else
+                        {
+                            r = 24; g = 28; b = 38;
+                        }
+                    }
+                    else
+                    {
+                        double minD = Math.Min(Math.Min(dLeft, dRight), Math.Min(dTop, dBottom));
+                        if (minD == dLeft)
+                        {
+                            // Left = Red
+                            r = 255; g = 0; b = 0;
+                        }
+                        else if (minD == dTop)
+                        {
+                            // Top = Green
+                            r = 0; g = 255; b = 0;
+                        }
+                        else if (minD == dRight)
+                        {
+                            // Right = Blue
+                            r = 0; g = 0; b = 255;
+                        }
+                        else
+                        {
+                            // Bottom = Yellow
+                            r = 255; g = 255; b = 0;
+                        }
+                    }
+
+                    int off = rowOff + x * 4;
+                    bgra[off] = b;
+                    bgra[off + 1] = g;
+                    bgra[off + 2] = r;
+                    bgra[off + 3] = 255;
+                }
+            }
+        }
+
         private bool CaptureMonitor(Rectangle bounds)
         {
             if (bounds.Width <= 0 || bounds.Height <= 0) return false;
@@ -463,7 +585,8 @@ namespace OpenStripController
                 EnsureCaptureSurface(screenDc, targetW, targetH);
                 if (_memDc == IntPtr.Zero || _dibBits == IntPtr.Zero) return false;
 
-                SetStretchBltMode(_memDc, COLORONCOLOR);
+                SetStretchBltMode(_memDc, HALFTONE);
+                SetBrushOrgEx(_memDc, 0, 0, IntPtr.Zero);
                 bool ok = StretchBlt(
                     _memDc, 0, 0, _capWidth, _capHeight,
                     screenDc, bounds.X, bounds.Y, bounds.Width, bounds.Height,
@@ -491,8 +614,10 @@ namespace OpenStripController
 
         private void EnsureCaptureSurface(IntPtr screenDc, int w, int h)
         {
-            if (_memDc != IntPtr.Zero && _dibBitmap != IntPtr.Zero && _capWidth == w && _capHeight == h)
+            if (_memDc != IntPtr.Zero && _dibBitmap != IntPtr.Zero && _dibWidth == w && _dibHeight == h)
             {
+                _capWidth = w;
+                _capHeight = h;
                 return;
             }
 
@@ -519,6 +644,8 @@ namespace OpenStripController
 
             _oldBitmap = SelectObject(_memDc, _dibBitmap);
             _dibBits = bits;
+            _dibWidth = w;
+            _dibHeight = h;
             _capWidth = w;
             _capHeight = h;
         }
@@ -541,6 +668,8 @@ namespace OpenStripController
                 _memDc = IntPtr.Zero;
             }
             _dibBits = IntPtr.Zero;
+            _dibWidth = 0;
+            _dibHeight = 0;
             _capWidth = 0;
             _capHeight = 0;
         }
@@ -806,40 +935,53 @@ namespace OpenStripController
                 return;
             }
 
+            int prevTop = (int)Math.Round(_bbTop * h);
+            int prevBottom = (int)Math.Round(_bbBottom * h);
+            int prevLeft = (int)Math.Round(_bbLeft * w);
+            int prevRight = (int)Math.Round(_bbRight * w);
+
             int rawTop = 0;
             for (int y = 0; y < maxV; y++)
             {
-                if (IsRowBlack(y, w, threshold)) rawTop = y + 1;
+                bool insideExisting = y < prevTop;
+                if (IsRowBlack(y, w, insideExisting ? (threshold + 4) : threshold, insideExisting ? 7 : 4)) rawTop = y + 1;
                 else break;
             }
 
             int rawBottom = 0;
             for (int y = h - 1; y >= h - maxV; y--)
             {
-                if (IsRowBlack(y, w, threshold)) rawBottom = h - y;
+                bool insideExisting = (h - y) <= prevBottom;
+                if (IsRowBlack(y, w, insideExisting ? (threshold + 4) : threshold, insideExisting ? 7 : 4)) rawBottom = h - y;
                 else break;
             }
 
             int rawLeft = 0;
             for (int x = 0; x < maxH; x++)
             {
-                if (IsColBlack(x, w, h, threshold)) rawLeft = x + 1;
+                bool insideExisting = x < prevLeft;
+                if (IsColBlack(x, w, h, insideExisting ? (threshold + 4) : threshold, insideExisting ? 7 : 4)) rawLeft = x + 1;
                 else break;
             }
 
             int rawRight = 0;
             for (int x = w - 1; x >= w - maxH; x--)
             {
-                if (IsColBlack(x, w, h, threshold)) rawRight = w - x;
+                bool insideExisting = (w - x) <= prevRight;
+                if (IsColBlack(x, w, h, insideExisting ? (threshold + 4) : threshold, insideExisting ? 7 : 4)) rawRight = w - x;
                 else break;
             }
 
-            // Smooth margin adjustments so UI flicker doesn't jump capture area
-            float alpha = 0.25f;
-            _bbTop = _bbTop + ((float)rawTop / h - _bbTop) * alpha;
-            _bbBottom = _bbBottom + ((float)rawBottom / h - _bbBottom) * alpha;
-            _bbLeft = _bbLeft + ((float)rawLeft / w - _bbLeft) * alpha;
-            _bbRight = _bbRight + ((float)rawRight / w - _bbRight) * alpha;
+            // Smooth margin adjustments with a 1px deadzone so noise near the threshold doesn't oscillate
+            float alpha = 0.18f;
+            if (rawTop == 0 || Math.Abs(rawTop - prevTop) > 1)
+                _bbTop = _bbTop + ((float)rawTop / h - _bbTop) * alpha;
+            if (rawBottom == 0 || Math.Abs(rawBottom - prevBottom) > 1)
+                _bbBottom = _bbBottom + ((float)rawBottom / h - _bbBottom) * alpha;
+            if (rawLeft == 0 || Math.Abs(rawLeft - prevLeft) > 1)
+                _bbLeft = _bbLeft + ((float)rawLeft / w - _bbLeft) * alpha;
+            if (rawRight == 0 || Math.Abs(rawRight - prevRight) > 1)
+                _bbRight = _bbRight + ((float)rawRight / w - _bbRight) * alpha;
 
             mTop = Clamp((int)Math.Round(_bbTop * h), 0, maxV);
             mBottom = Clamp((int)Math.Round(_bbBottom * h), 0, maxV);
@@ -872,7 +1014,7 @@ namespace OpenStripController
             return false;
         }
 
-        private bool IsRowBlack(int y, int w, int threshold)
+        private bool IsRowBlack(int y, int w, int threshold, int maxNonBlackPct)
         {
             int stride = w * 4;
             int rowOff = y * stride;
@@ -887,10 +1029,10 @@ namespace OpenStripController
                 if (maxCh > threshold) nonBlack++;
                 total++;
             }
-            return total > 0 && (nonBlack * 100 / total) <= 5;
+            return total > 0 && (nonBlack * 100 / total) <= maxNonBlackPct;
         }
 
-        private bool IsColBlack(int x, int w, int h, int threshold)
+        private bool IsColBlack(int x, int w, int h, int threshold, int maxNonBlackPct)
         {
             int stride = w * 4;
             int y0 = h / 10;
@@ -904,7 +1046,7 @@ namespace OpenStripController
                 if (maxCh > threshold) nonBlack++;
                 total++;
             }
-            return total > 0 && (nonBlack * 100 / total) <= 5;
+            return total > 0 && (nonBlack * 100 / total) <= maxNonBlackPct;
         }
 
         private void PublishPreview(AppConfig cfg, double fps, double capMs)
@@ -928,6 +1070,7 @@ namespace OpenStripController
                     : "Disconnected";
                 _latestPreview.LastError = _protocol.LastError;
                 _latestPreview.IsPausedBySession = _pausedBySession && cfg.OffOnLockOrSleep;
+                _latestPreview.IsTestMode = (cfg.Mode == ControllerMode.ScreenTracking && _syntheticTestActive && cfg.PowerOn && !(_pausedBySession && cfg.OffOnLockOrSleep));
                 Array.Copy(_displayLeds, _latestPreview.DisplayColors, ControllerProtocol.MaxLedCount);
 
                 if (cfg.Mode == ControllerMode.ScreenTracking && _pixelBuf != null && _capWidth > 0 && _capHeight > 0 && !_pausedBySession && cfg.PowerOn)
