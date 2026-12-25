@@ -120,7 +120,8 @@ namespace OpenStripController
         private volatile bool _syntheticTestActive;
         private Thread _workerThread;
 
-        // Reusable GDI capture resources
+        // Reusable DXGI Desktop Duplication + GDI fallback capture resources
+        private readonly DxgiScreenCapturer _dxgi = new DxgiScreenCapturer();
         private IntPtr _memDc = IntPtr.Zero;
         private IntPtr _dibBitmap = IntPtr.Zero;
         private IntPtr _oldBitmap = IntPtr.Zero;
@@ -253,6 +254,7 @@ namespace OpenStripController
                 _workerThread.Join(1500);
             }
             _protocol.Disconnect(turnOffLeds);
+            _dxgi.Dispose();
             ReleaseGdiResources();
         }
 
@@ -577,6 +579,20 @@ namespace OpenStripController
                 targetW = Math.Max(60, (int)Math.Round(240.0 * bounds.Width / bounds.Height));
             }
 
+            // Primary: DXGI Desktop Duplication (captures DirectX / fullscreen / flip-model games cleanly)
+            DxgiCaptureStatus dxgiStatus = _dxgi.Capture(bounds, targetW, targetH, ref _pixelBuf);
+            if (dxgiStatus == DxgiCaptureStatus.FrameCaptured || dxgiStatus == DxgiCaptureStatus.NoNewFrame)
+            {
+                int expectedBytes = targetW * targetH * 4;
+                if (_pixelBuf != null && _pixelBuf.Length == expectedBytes)
+                {
+                    _capWidth = targetW;
+                    _capHeight = targetH;
+                    return true;
+                }
+            }
+
+            // Fallback: GDI StretchBlt (used if DXGI is unavailable, HDR, rotated, or temporarily lost access)
             IntPtr screenDc = GetDC(IntPtr.Zero);
             if (screenDc == IntPtr.Zero) return false;
 
